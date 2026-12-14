@@ -217,7 +217,7 @@ try {
     const { b, page } = await connect();
     await page.waitForSelector('.doc-stage[data-visible] .ProseMirror p');
     await sleep(1000);
-    await page.evaluate(() => { window.__routes = []; const I = window.__TAURI_INTERNALS__; const id = I.transformCallback((e) => window.__routes.push(e.payload.native)); return I.invoke('plugin:event|listen', { event: 'context-menu-route', target: { kind: 'Any' }, handler: id }); });
+    await page.evaluate(() => { window.__routes = []; const I = window.__TAURI_INTERNALS__; const id = I.transformCallback((e) => window.__routes.push(e.payload)); return I.invoke('plugin:event|listen', { event: 'context-menu-route', target: { kind: 'Any' }, handler: id }); });
     const p = page.locator('.doc-stage[data-visible] .ProseMirror p').first();
     await p.click();
     await page.keyboard.press('End');
@@ -234,19 +234,27 @@ try {
     }, [needle, offset]);
     const bad = await at('recieve', 2);
     await page.mouse.click(bad.x, bad.y, { button: 'right' });
-    await sleep(800);
+    await page.getByRole('menuitem', { name: 'receive', exact: true }).waitFor({ timeout: 4000 }).catch(() => {});
     const ownOnBad = await page.locator('[role="menu"]').count();
-    // The native menu is its own window: the next click dismisses it, then Margin's menu opens
-    // (its fallback covers the click that only closed the native one).
-    await page.keyboard.press('Escape');
-    await sleep(600);
+    const check = await page.evaluate(() => window.__TAURI_INTERNALS__.invoke('spell_suggest', { word: 'recieve' }));
+    const choices = await page.locator('[role="menuitem"]').allTextContents();
+    const receive = page.getByRole('menuitem', { name: 'receive', exact: true });
+    if (await receive.count()) await receive.click();
+    else await page.keyboard.press('Escape');
+    await sleep(450);
+    const fixed = (await p.textContent()).includes(' receive teh wrold');
+    if (fixed) await page.keyboard.press('Control+z');
+    await sleep(200);
+    const undo = (await p.textContent()).includes(' recieve teh wrold');
     const good = await at('quick', 2);
     await page.mouse.click(good.x, good.y, { button: 'right' });
     await sleep(800);
     const ownOnGood = await page.locator('[role="menu"]').count();
     await page.keyboard.press('Escape');
     const routes = await page.evaluate(() => window.__routes);
-    ok("right-click on a misspelled word opens the native spelling menu; on other words Margin's own menu", routes[0] === true && ownOnBad === 0 && ownOnGood === 1, JSON.stringify({ routes, ownOnBad, ownOnGood }));
+    ok("spelling uses the themed menu and corrects only the clicked word, with undo",
+      routes[0]?.native === false && ownOnBad === 1 && ownOnGood === 1 && fixed && undo,
+      JSON.stringify({ routes, check, choices, ownOnBad, ownOnGood, fixed, undo }));
     await b.close();
   }
 } finally {
@@ -254,3 +262,5 @@ try {
 }
 const passed = results.filter(Boolean).length;
 console.log(`\n${passed}/${results.length} passed`);
+
+if (passed !== results.length) process.exitCode = 1;

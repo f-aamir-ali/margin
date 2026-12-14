@@ -29,6 +29,7 @@ export function StatusBar({ doc }: { doc: Doc | null }) {
   const settings = useSettings((s) => s.settings);
   const systemDark = useSettings((s) => s.systemDark);
   const dark = isDarkTheme(activeTheme(settings, systemDark));
+  const narrow = useNarrow();
   const stats = useDocStats(doc?.content ?? '', doc?.kind === 'text');
   const progress = useView((s) => s.progress);
   const selectionWords = useView((s) => s.selectionWords);
@@ -41,8 +42,14 @@ export function StatusBar({ doc }: { doc: Doc | null }) {
         {doc && (
           <>
             <SaveState doc={doc} />
-            <span className="status-item" data-tip={`${fmt.format(stats.chars)} characters · ${fmt.format(stats.lines)} lines`} data-tip-side="top">
-              {selectionWords > 0 ? `${fmt.format(Math.min(selectionWords, stats.words))} of ${fmt.format(stats.words)} words` : `${fmt.format(stats.words)} words`}
+            <span className="status-item status-count" data-tip={`${fmt.format(stats.words)} words · ${fmt.format(stats.lines)} lines`} data-tip-side="top">
+              {selectionWords > 0 && !narrow ? `${fmt.format(Math.min(selectionWords, stats.words))} of ` : ''}
+              {fmt.format(narrow && selectionChars ? selectionWords : stats.words)} words
+            </span>
+            <span className="status-item status-count status-chars" data-tip={`${selectionChars ? fmt.format(selectionChars) + ' selected · ' : ''}${fmt.format(stats.chars)} characters in ${doc.kind === 'markdown' ? 'Source' : 'document'}, including spaces. Each line break counts once.`} data-tip-side="top">
+              {selectionChars > 0 && !narrow ? `${fmt.format(selectionChars)} of ` : ''}
+              {fmt.format(narrow && selectionChars ? selectionChars : stats.chars)} {narrow ? 'chars' : 'characters'}
+              {narrow && selectionChars > 0 && ' selected'}
             </span>
             {doc.kind === 'markdown' && <span className="status-item status-dim status-optional">{formatMinutes(stats.minutes)}</span>}
             {viewMode(doc) !== 'source' && stats.words > 0 && <span className="status-item status-dim status-num">{Math.round(progress * 100)}%</span>}
@@ -53,7 +60,6 @@ export function StatusBar({ doc }: { doc: Doc | null }) {
         {doc && cursor && viewMode(doc) === 'source' && (
           <button type="button" className="status-btn status-num status-cursor" data-tip="Go to line" data-tip-keys="Ctrl+G" data-tip-side="top" onClick={() => runCommand('go.line')}>
             Ln {fmt.format(cursor.line)}, Col {fmt.format(cursor.col)}
-            {selectionChars > 0 && <span className="status-dim status-optional"> · {fmt.format(selectionChars)} selected</span>}
           </button>
         )}
         {doc && <FormatMenus key={doc.id} doc={doc} />}

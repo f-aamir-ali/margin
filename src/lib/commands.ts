@@ -1,10 +1,10 @@
-import { copyAsHtml, exportHtml, printDoc } from './export';
 import { appWindow, emitToWindow, isTauri, openTabWindow, pickFiles, pickFolder, revealInExplorer } from './platform';
 import { THEMES, useSettings, type ViewMode } from './settings';
 import { sourceApi } from './sourceApi';
 import { activeDoc, flushAll, flushEditors, isDirty, openTour, useApp, viewMode } from './store';
 import { toast } from './toast';
 import { useUi } from './ui';
+import { prepareView } from './views';
 
 export interface Command {
   id: string;
@@ -113,7 +113,11 @@ export async function moveTabToNewWindow(id: string) {
 }
 
 export async function openDialog() {
-  const paths = await pickFiles();
+  const picking = pickFiles();
+  const mode = useSettings.getState().settings.defaultMode;
+  // The native dialog is asynchronous. Use that time to prepare the chosen Markdown view.
+  void prepareView(mode === 'last' ? app().lastMode : mode).catch(() => undefined);
+  const paths = await picking;
   if (paths.length) await app().openPaths(paths);
 }
 
@@ -285,9 +289,9 @@ export const COMMANDS: Command[] = [
   { id: 'go.prevTab', title: 'Previous tab', group: 'Go', keys: 'Ctrl+Shift+Tab', run: () => app().cycle(-1) },
   { id: 'go.top', title: 'Go to top', group: 'Go', needsDoc: true, run: () => ui().jumpTo({ line: 0 }) },
 
-  { id: 'export.html', title: 'Export as HTML…', group: 'Export', needsDoc: true, run: withDoc(exportHtml) },
-  { id: 'export.pdf', title: 'Print or save as PDF…', group: 'Export', keys: 'Ctrl+P', needsDoc: true, run: withDoc(printDoc) },
-  { id: 'export.copyHtml', title: 'Copy as rich text', group: 'Export', keys: 'Ctrl+Shift+C', needsDoc: true, run: withDoc(copyAsHtml) },
+  { id: 'export.html', title: 'Export as HTML…', group: 'Export', needsDoc: true, run: withDoc(async d => (await import('./export')).exportHtml(d)) },
+  { id: 'export.pdf', title: 'Print or save as PDF…', group: 'Export', keys: 'Ctrl+P', needsDoc: true, run: withDoc(async d => (await import('./export')).printDoc(d)) },
+  { id: 'export.copyHtml', title: 'Copy as rich text', group: 'Export', keys: 'Ctrl+Shift+C', needsDoc: true, run: withDoc(async d => (await import('./export')).copyAsHtml(d)) },
   {
     id: 'export.copyMd',
     title: 'Copy markdown source',

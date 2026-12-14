@@ -112,7 +112,7 @@ const NOTHING_YET: DocStats = { words: 0, chars: 0, lines: 0, minutes: 0 };
 
 /**
  * Stats for the status bar. Short texts are counted during render. Long ones are counted in a worker:
- * until the newest count arrives, the last known words and lines are shown with the current characters.
+ * the last completed counts remain together while the next job is running.
  * Without Worker support (tests, jsdom) everything is counted during render.
  */
 export function useDocStats(content: string, plain: boolean): DocStats {
@@ -136,6 +136,6 @@ export function useDocStats(content: string, plain: boolean): DocStats {
   useEffect(() => () => runner.dispose(), [runner]);
 
   const sync = useMemo(() => (threaded ? null : computeStats(text, plain)), [threaded, text, plain]);
-  const lastKnown = useMemo(() => ({ ...(remote ?? NOTHING_YET), chars: text.length }), [remote, text.length]);
+  const lastKnown = remote ?? { ...NOTHING_YET, chars: text.length };
   return sync ?? lastKnown;
 }

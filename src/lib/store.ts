@@ -37,6 +37,7 @@ import {
 import { dashLinesAsSeparators, extractDataImages } from './editorText';
 import { useSettings, type ViewMode } from './settings';
 import { toast } from './toast';
+import { prepareView } from './views';
 
 /** Markdown gets Read / Edit / Source. Everything else opens as plain text, shown and saved literally. */
 export type DocKind = 'markdown' | 'text';
@@ -984,6 +985,11 @@ export const useApp = create<AppStore>((set, get) => ({
   },
 
   async openPaths(paths, opts) {
+    // Overlap the view import for the foreground file with ownership checks and disk IO.
+    const target = paths[paths.length - 1];
+    const preparing = isTauri && target && opts?.activate !== false
+      ? prepareView(kindFor(target) === 'markdown' ? initialMode(get().lastMode) : 'source').catch(() => undefined)
+      : undefined;
     let lastId: string | null = null;
     for (const path of paths) {
       const existing = get().docs.find((d) => d.path && samePath(d.path, path));
@@ -1003,6 +1009,9 @@ export const useApp = create<AppStore>((set, get) => ({
           void releasePath(path);
           continue;
         }
+        // Keep the current tab usable through the first import. Mounting a suspense
+        // fallback here can leave an empty editor on screen for several frames.
+        if (path === target && preparing) await preparing;
         flushEditors();
         const alreadyOpen = get().docs.find((d) => d.path && samePath(d.path, f.path));
         if (alreadyOpen) {
@@ -1320,6 +1329,7 @@ export const useApp = create<AppStore>((set, get) => ({
   },
 
   setKind(id, kind) {
+    flushEditors();
     const doc = get().docs.find((d) => d.id === id);
     if (!doc || doc.kind === kind) return;
     if (doc.path) rememberKind(doc.path, kind);

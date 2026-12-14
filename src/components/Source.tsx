@@ -6,12 +6,12 @@ import { EditorState, Text, Transaction } from '@codemirror/state';
 import {
   EditorView,
   drawSelection,
-  highlightActiveLine,
   highlightActiveLineGutter,
   keymap,
   lineNumbers,
 } from '@codemirror/view';
 import { useEffect, useRef } from 'react';
+import { clampToColumn, followPointer, onScrollbar } from '../lib/blankSelection';
 import { cmHighlight as highlight, cmTheme as theme } from '../lib/cmTheme';
 import { useSettings } from '../lib/settings';
 import { LARGE_DOC_CHARS, countWords } from '../lib/stats';
@@ -30,7 +30,7 @@ import {
   type SourceHandler,
 } from '../lib/sourceState';
 import { useUi, focusIsElsewhere } from '../lib/ui';
-import { restoringScroll, useLongPage, useView } from '../lib/viewSync';
+import { restoringScroll, useView } from '../lib/viewSync';
 
 /** Files that read best edge to edge: logs, data and anything with a recognised code language. */
 const WIDE_EXTENSIONS = ['log', 'csv', 'tsv', 'json', 'jsonc', 'xml', 'yaml', 'yml', 'toml', 'ini', 'cfg', 'conf', 'env'];
@@ -59,12 +59,12 @@ export function Source({ doc }: { doc: Doc }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const mountRef = useRef<Mount | null>(null);
+  const applied = useRef<{ readonly: boolean; wrap: boolean; numbers: boolean; spellcheck: boolean; name: string } | null>(null);
   const s = useSettings((st) => st.settings);
   const plain = doc.kind === 'text';
   const codeLang = plain ? LanguageDescription.matchFilename(languages, doc.name) : null;
   const wide = plain && (!!codeLang || WIDE_EXTENSIONS.includes(extOf(doc.name)));
   const showNumbers = plain ? s.plainLineNumbers : s.sourceLineNumbers;
-  useLongPage(scrollerRef, doc.id);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -76,11 +76,13 @@ export function Source({ doc }: { doc: Doc }) {
       spellcheck: String(st.spellcheck && (!plain || !codeLang)),
       'aria-label': doc.name,
     });
-    const saved = caretByDoc.get(doc.id);
-    const clamp = (n: number) => Math.max(0, Math.min(n, doc.content.length));
-
     // Reuse the editor state this tab had (undo history and caret included) if its text is unchanged.
     const kept = takeEditorState(doc.id, { text: doc.content, eol: doc.eol, kind: doc.kind, name: doc.name });
+    const saved = caretByDoc.get(doc.id);
+    // CodeMirror offsets count each line ending once, even for CRLF files.
+    const initialText = saved && !kept ? Text.of(doc.content.split(/\r\n|\r|\n/)) : doc.content;
+    const clamp = (n: number) => Math.max(0, Math.min(n, initialText.length));
+
     const mount: Mount = {
       view: null,
       sent: doc.content,
@@ -108,7 +110,7 @@ export function Source({ doc }: { doc: Doc }) {
           const line = u.state.doc.lineAt(sel.head);
           useView.getState().set({
             selectionWords: text ? countWords(text) : 0,
-            selectionChars: text.length,
+            selectionChars: sel.to - sel.from,
             cursor: { line: line.number, col: sel.head - line.from + 1 },
           });
         }
@@ -118,7 +120,7 @@ export function Source({ doc }: { doc: Doc }) {
     const state =
       kept ??
       EditorState.create({
-        doc: doc.content,
+        doc: initialText,
         selection: saved ? { anchor: clamp(saved.anchor), head: clamp(saved.head) } : undefined,
         extensions: [
           compartments.gutters.of(numbers ? [lineNumbers(), highlightActiveLineGutter()] : []),
@@ -131,7 +133,6 @@ export function Source({ doc }: { doc: Doc }) {
           drawSelection(),
           indentOnInput(),
           bracketMatching(),
-          highlightActiveLine(),
           compartments.lang.of(plain ? [] : markdown({ base: markdownLanguage, codeLanguages: languages })),
           syntaxHighlighting(highlight),
           theme,
@@ -144,8 +145,9 @@ export function Source({ doc }: { doc: Doc }) {
     viewRef.current = view;
     mountRef.current = mount;
     sourceApi.view = view;
-    // A kept state carries the settings of its last mount, so apply the current ones.
-    view.dispatch({ effects: compartments.attrs.reconfigure(attrs) });
+    // A new state already has all four settings. A kept state needs a single
+    // transaction to bring it up to date when settings changed in another tab.
+    applied.current = kept ? null : { readonly: doc.readonly, wrap: st.sourceWrap, numbers, spellcheck: st.spellcheck, name: doc.name };
     setSourceHandler(doc.id, handler);
     const flush = () => mount.reporter.flush();
     liveEditors.add(flush);
@@ -188,10 +190,11 @@ export function Source({ doc }: { doc: Doc }) {
     scroller.addEventListener('scroll', onScroll, { passive: true });
     onScroll();
 
-    // Like Notepad: a click on the empty page below the text puts the caret at the very end;
-    // a click in the side margin lands on the nearest line.
+    // Like Notepad: a press on the empty page below the text puts the caret at the very end, and a press in the side
+    // margin lands on the nearest line. Dragging from either one selects across lines, past the edge of the pane too.
+    let stopDrag = () => {};
     const onDown = (e: MouseEvent) => {
-      if (e.button !== 0 || e.shiftKey || e.detail > 1) return;
+      if (e.button !== 0 || e.shiftKey || e.detail > 1 || onScrollbar(e, scroller)) return;
       const target = e.target as Element;
       if (target.closest('.cm-gutters')) return;
       const end = view.state.doc.length;
@@ -199,23 +202,35 @@ export function Source({ doc }: { doc: Doc }) {
       const below = !!endBox && e.clientY > endBox.bottom;
       const inMargin = target === scroller || target === host;
       if (!below && !inMargin) return;
-      let pos = end;
-      if (!below) {
-        const box = view.contentDOM.getBoundingClientRect();
-        const hit = view.posAtCoords({ x: Math.min(Math.max(e.clientX, box.left + 2), box.right - 2), y: e.clientY });
-        if (hit === null) return;
-        pos = hit;
-      }
       e.preventDefault();
       e.stopPropagation();
+      stopDrag();
+      const column = view.contentDOM.getBoundingClientRect();
+      // The position a pointer at (x, y) gives: the end when it is below the last line, else the nearest one on its line.
+      const pick = (x: number, y: number): number => {
+        const tail = view.coordsAtPos(view.state.doc.length);
+        if (tail && y > tail.bottom) return view.state.doc.length;
+        return view.posAtCoords({ x: clampToColumn(x, column), y }, false);
+      };
+      const anchor = below ? end : pick(e.clientX, e.clientY);
       view.focus();
-      view.dispatch({ selection: { anchor: pos }, scrollIntoView: true });
+      view.dispatch({ selection: { anchor }, scrollIntoView: true });
+      stopDrag = followPointer(scroller, (x, y) => {
+        const head = pick(x, y);
+        const sel = view.state.selection.main;
+        if (head !== sel.head || anchor !== sel.anchor) view.dispatch({ selection: { anchor, head } });
+      });
     };
     scroller.addEventListener('mousedown', onDown, true);
     if (!focusIsElsewhere()) view.focus();
     const head = view.state.selection.main.head;
     const caretLine = view.state.doc.lineAt(head);
-    useView.getState().set({ cursor: { line: caretLine.number, col: head - caretLine.from + 1 }, selectionChars: 0 });
+    const { from, to } = view.state.selection.main;
+    useView.getState().set({
+      cursor: { line: caretLine.number, col: head - caretLine.from + 1 },
+      selectionChars: to - from,
+      selectionWords: from === to ? 0 : countWords(view.state.sliceDoc(from, to)),
+    });
 
     return () => {
       alive = false;
@@ -229,6 +244,7 @@ export function Source({ doc }: { doc: Doc }) {
       caretByDoc.set(doc.id, { anchor: sel.anchor, head: sel.head });
       putEditorState(doc.id, { state: view.state, text: mount.sent, eol: doc.eol, kind: doc.kind, name: doc.name });
       scroller.removeEventListener('scroll', onScroll);
+      stopDrag();
       scroller.removeEventListener('mousedown', onDown, true);
       if (raf) cancelAnimationFrame(raf);
       view.destroy();
@@ -236,7 +252,7 @@ export function Source({ doc }: { doc: Doc }) {
       viewRef.current = null;
       mountRef.current = null;
       if (sourceApi.view === view) sourceApi.view = null;
-      useView.getState().set({ cursor: null, selectionChars: 0 });
+      useView.getState().set({ cursor: null, selectionChars: 0, selectionWords: 0 });
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [doc.id, doc.kind]);
@@ -270,17 +286,22 @@ export function Source({ doc }: { doc: Doc }) {
   }, [doc.content, doc.eol]);
 
   useEffect(() => {
-    viewRef.current?.dispatch({ effects: compartments.readOnly.reconfigure(EditorState.readOnly.of(doc.readonly)) });
-  }, [doc.readonly]);
-
-  useEffect(() => {
+    const before = applied.current;
+    if (before && before.readonly === doc.readonly && before.numbers === showNumbers && before.wrap === s.sourceWrap &&
+        before.spellcheck === s.spellcheck && before.name === doc.name) return;
+    applied.current = { readonly: doc.readonly, numbers: showNumbers, wrap: s.sourceWrap, spellcheck: s.spellcheck, name: doc.name };
     viewRef.current?.dispatch({
       effects: [
+        compartments.readOnly.reconfigure(EditorState.readOnly.of(doc.readonly)),
         compartments.gutters.reconfigure(showNumbers ? [lineNumbers(), highlightActiveLineGutter()] : []),
         compartments.wrap.reconfigure(s.sourceWrap ? EditorView.lineWrapping : []),
+        compartments.attrs.reconfigure(EditorView.contentAttributes.of({
+          spellcheck: String(s.spellcheck && (!plain || !codeLang)),
+          'aria-label': doc.name,
+        })),
       ],
     });
-  }, [showNumbers, s.sourceWrap]);
+  }, [doc.readonly, doc.name, showNumbers, s.sourceWrap, s.spellcheck, plain, codeLang]);
 
   // Outline clicks and Go to line: jump to the line.
   const jump = useUi((st) => st.jump);

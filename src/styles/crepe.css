@@ -587,15 +587,30 @@
   background: var(--line);
 }
 
+/* Keep both controls inside the scroll pane, including wide code blocks.
+   2 x 26 px targets, a 6 px offset, and a 6 px gutter at the left edge. */
+.doc-scroller[data-handles] {
+  padding-left: 64px;
+}
 .milkdown .milkdown-block-handle {
   gap: 0;
+  transition: opacity var(--t-fast) var(--ease-out);
+  z-index: 3;
 }
 .milkdown .milkdown-block-handle .operation-item {
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 28px;
+  padding: 0;
   border-radius: 7px;
   transition: background-color var(--t-fast), scale 160ms var(--ease-out);
 }
 .milkdown .milkdown-block-handle .operation-item svg {
-  fill: var(--text-4);
+  width: 20px;
+  height: 20px;
+  fill: var(--text-3);
   transition: fill var(--t-fast);
 }
 .milkdown .milkdown-block-handle .operation-item:hover {

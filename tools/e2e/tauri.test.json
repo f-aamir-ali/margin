@@ -1,3 +1,4 @@
 {
+  "bundle": { "createUpdaterArtifacts": false },
   "identifier": "com.faamirali.margin.e2e"
 }

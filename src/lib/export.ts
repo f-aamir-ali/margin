@@ -63,7 +63,7 @@ export function needsKatexCss(article: ParentNode): boolean {
 function renderOptions() {
   const s = useSettings.getState().settings;
   return {
-    breaks: s.breaks,
+    breaks: s.preserveLineBreaks,
     linkify: s.linkify,
     typographer: s.typographer,
     emoji: s.emoji,

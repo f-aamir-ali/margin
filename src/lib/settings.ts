@@ -15,6 +15,7 @@ export interface Settings {
   sidebarSide: 'left' | 'right';
   showStatusBar: boolean;
   showProgress: boolean;
+  autoUpdate: boolean;
   // Typography
   docFont: string;
   headingFont: string;
@@ -47,7 +48,7 @@ export interface Settings {
   /** What Ctrl+N makes. */
   newNoteKind: 'markdown' | 'text';
   // Markdown
-  breaks: boolean;
+  preserveLineBreaks: boolean;
   linkify: boolean;
   typographer: boolean;
   emoji: boolean;
@@ -85,6 +86,7 @@ export const DEFAULT_SETTINGS: Settings = {
   sidebarSide: 'left',
   showStatusBar: true,
   showProgress: true,
+  autoUpdate: true,
   docFont: 'geist',
   headingFont: 'same',
   codeFont: 'geist-mono',
@@ -110,7 +112,8 @@ export const DEFAULT_SETTINGS: Settings = {
   plainFont: 'ia-mono',
   plainLineNumbers: false,
   newNoteKind: 'markdown',
-  breaks: false,
+  // Old profiles saved breaks=false even when the user never touched it.
+  preserveLineBreaks: true,
   linkify: true,
   typographer: false,
   emoji: true,

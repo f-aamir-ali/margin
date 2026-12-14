@@ -1,7 +1,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { computeStats, type DocStats } from './stats';
+import { computeStats, formLength, type DocStats } from './stats';
 import { createStatsRunner, useDocStats, type StatsWorker } from './useDocStats';
 import type { StatsJob, StatsReply } from './stats.worker';
 
@@ -133,4 +133,11 @@ describe('useDocStats without a Worker (tests, jsdom)', () => {
     expect(seen).toEqual(computeStats(long, true));
     expect(seen.chars).toBe(long.length);
   });
+});
+
+it('counts form characters including spaces, with a single unit per line ending', () => {
+  for (const text of ['a b\r\nc', 'a b\nc', 'a b\rc', 'a b\ud83d\ude03']) {
+    expect(formLength(text)).toBe(5);
+    expect(computeStats(text).chars).toBe(5);
+  }
 });

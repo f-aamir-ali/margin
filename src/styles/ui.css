@@ -547,7 +547,12 @@ button:disabled {
 .tabs::-webkit-scrollbar {
   display: none;
 }
-/* Scroll buttons sit over the strip's edges. Hidden (and not clickable) unless that edge has tabs past it. */
+.tabs-wrap[data-scrollable] {
+  padding-inline: 28px;
+}
+.tabs-wrap[data-scrollable] .tabs {
+  mask-image: none;
+}
 .tabs-nav {
   position: absolute;
   top: 50%;
@@ -576,10 +581,10 @@ button:disabled {
   background: var(--tile-2);
 }
 .tabs-nav-left {
-  left: 4px;
+  left: 1px;
 }
 .tabs-nav-right {
-  right: 4px;
+  right: 1px;
 }
 .tabs-wrap[data-overflow-left] .tabs-nav-left,
 .tabs-wrap[data-overflow-right] .tabs-nav-right {
@@ -653,14 +658,13 @@ button:disabled {
 .tabs[data-dragging] {
   cursor: grabbing;
 }
-/* A new tab grows in. `scale`, not `transform`: dragging uses the transform. */
+/* Keep the hit area and width stable even when closing a tab mid-animation. */
 .tab[data-fresh] {
-  animation: tab-in 220ms var(--ease-out);
+  animation: tab-in 140ms var(--ease-out);
 }
 @keyframes tab-in {
   from {
     opacity: 0;
-    scale: 0.92;
   }
 }
 .tabs[data-frozen] .tab {
@@ -727,6 +731,18 @@ button:disabled {
   margin-left: 2px;
   width: 28px;
   height: 28px;
+}
+
+.titlebar-right {
+  /* Switching between Markdown, code, and plain text leaves the same tab space. */
+  min-width: calc(3 * var(--window-control-width) + 163px);
+  justify-content: flex-end;
+}
+@media (max-width: 680px) {
+  .titlebar { gap: 4px; }
+  .titlebar .segmented-sm .segmented-item { padding-inline: 6px; }
+  .titlebar-right { min-width: calc(3 * var(--window-control-width) + 139px); }
+  .tabs-drag { min-width: 28px; flex-basis: 28px; }
 }
 
 .mode-text {
@@ -1048,7 +1064,7 @@ button:disabled {
   inset: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 56px 44px 56px;
+  padding: 56px 44px 24px;
   scrollbar-gutter: stable both-edges;
   user-select: text;
   cursor: auto;
@@ -1087,12 +1103,6 @@ button:disabled {
   color: var(--text-3);
 }
 
-.doc-scroller[data-long] {
-  padding-bottom: 30vh;
-}
-.doc-scroller[data-typewriter][data-long] {
-  padding-bottom: 60vh;
-}
 .doc-scroller[data-mode='edit'] {
   cursor: text;
 }
@@ -1101,7 +1111,7 @@ button:disabled {
 }
 @media (max-width: 720px) {
   .doc-scroller {
-    padding: 36px 22px 30vh;
+    padding: 36px 22px 24px;
   }
 }
 
@@ -1294,7 +1304,16 @@ button:disabled {
 .status-num {
   min-width: 42px;
 }
-/* One line, always: the selection count sits beside Ln/Col, never under it. */
+.status-count {
+  font-variant-numeric: tabular-nums;
+  padding: 0 4px;
+}
+@media (max-width: 740px) {
+  .status-left, .status-right { gap: 0; }
+  .status-right .status-btn, .status-save { padding-inline: 4px; }
+  .status-save:is([data-state='saved'], [data-state='scratch'], [data-state='new']) { display: none; }
+}
+
 .status-cursor {
   display: inline-flex;
   align-items: center;

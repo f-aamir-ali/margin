@@ -6,6 +6,7 @@ mod snap_layout;
 mod spell_menu;
 mod store;
 mod tab_windows;
+mod updates;
 mod watcher;
 #[cfg(windows)]
 mod window_corner;
@@ -126,6 +127,8 @@ where
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updates::Updates::default())
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             // A second launch with no files (Win+R `note` while Margin is open) sends an empty
             // list, which the window answers with a fresh note.
@@ -178,6 +181,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            #[cfg(windows)]
+            spell_menu::spell_suggest,
             files::read_file,
             files::write_file,
             files::write_binary,
@@ -206,12 +211,18 @@ pub fn run() {
             launch_files,
             take_open_requests,
             app_info,
+            updates::check_update,
             set_window_theme,
             show_snap_layout,
             open_external,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building Margin")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::ExitRequested { .. }) {
+                updates::install_on_exit(app);
+            }
+        });
 }
 
 #[cfg(test)]

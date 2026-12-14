@@ -18,7 +18,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { COMMANDS } from '../lib/commands';
 import { useFocusTrap } from '../lib/focusTrap';
-import { appInfo, type AppInfo } from '../lib/platform';
+import { appInfo, checkUpdate, isTauri, type AppInfo } from '../lib/platform';
 import {
   ACCENTS,
   CODE_FONTS,
@@ -226,7 +226,7 @@ const SECTIONS: { id: SettingsSection; label: string; icon: React.ReactNode; gro
           { kind: 'switch', key: 'diagrams', label: 'Diagrams', hint: 'Draw ```mermaid blocks as flowcharts, sequences and more.' },
           { kind: 'switch', key: 'emoji', label: 'Emoji shortcodes', hint: 'Turn :rocket: into 🚀.' },
           { kind: 'switch', key: 'linkify', label: 'Link bare URLs', hint: 'https://example.com becomes clickable without brackets.' },
-          { kind: 'switch', key: 'breaks', label: 'Single line breaks', hint: 'Treat every newline as a line break, not only blank lines.' },
+          { kind: 'switch', key: 'preserveLineBreaks', label: 'Single line breaks', hint: 'Show single newlines in both Read and Edit. Turn off to join wrapped lines with a space.' },
           { kind: 'switch', key: 'typographer', label: 'Smart punctuation', hint: 'Curly quotes, en and em dashes, ellipses.' },
           { kind: 'switch', key: 'rawHtml', label: 'Inline HTML', hint: 'Render safe HTML tags. Scripts are always removed.' },
         ],
@@ -644,6 +644,20 @@ function Shortcuts() {
 }
 
 function About() {
+  const automatic = useSettings(s => s.settings.autoUpdate);
+  const [checking, setChecking] = useState(false);
+  const [result, setResult] = useState('');
+  const check = async () => {
+    setChecking(true);
+    try {
+      const version = await checkUpdate();
+      setResult(version ? 'Version ' + version + ' will install when you close all windows.' : 'You have the latest version.');
+    } catch {
+      setResult('Could not check or download updates. Try again later.');
+    } finally {
+      setChecking(false);
+    }
+  };
   const [info, setInfo] = useState<AppInfo | null>(null);
   const reset = useSettings((s) => s.reset);
   useEffect(() => void appInfo().then(setInfo), []);
@@ -656,6 +670,19 @@ function About() {
         images when they link to them.
       </p>
       <div className="settings-group">
+        {isTauri && <>
+          <div className="setting">
+            <div className="setting-text">
+              <span className="setting-label">Automatic updates</span>
+              <span className="setting-hint">Download signed releases from GitHub and install when all windows close.</span>
+            </div>
+            <Switch label="Automatic updates" checked={automatic} onChange={value => useSettings.getState().set('autoUpdate', value)} />
+          </div>
+          <div className="setting">
+            <span className="setting-hint" role="status">{result || 'Check GitHub for a new release.'}</span>
+            <Button variant="soft" size="sm" disabled={checking} onClick={() => void check()}>{checking ? 'Checking...' : 'Check now'}</Button>
+          </div>
+        </>}
         <div className="setting">
           <div className="setting-text">
             <span className="setting-label">Settings location</span>

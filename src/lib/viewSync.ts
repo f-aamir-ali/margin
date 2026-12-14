@@ -45,31 +45,6 @@ export function scrollToElement(scroller: HTMLElement, el: Element, offset = 28)
 }
 
 /**
- * Room under the last line (so the end of a long document can be read at eye level) only when
- * the page is long enough to scroll. A short note doesn't scroll at all.
- * Call before `useViewSync` so the restored scroll position is measured with the final padding.
- */
-export function useLongPage(scrollerRef: RefObject<HTMLElement | null>, contentKey?: unknown) {
-  useLayoutEffect(() => {
-    const scroller = scrollerRef.current;
-    const content = scroller?.firstElementChild as HTMLElement | null | undefined;
-    if (!scroller || !content) return;
-    const check = () => {
-      const pad = parseFloat(getComputedStyle(scroller).paddingTop) || 0;
-      const long = content.offsetHeight + pad * 2 > scroller.clientHeight + 1;
-      if (long) scroller.dataset.long = '';
-      else delete scroller.dataset.long;
-    };
-    check();
-    const ro = new ResizeObserver(check);
-    ro.observe(content);
-    ro.observe(scroller);
-    return () => ro.disconnect();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [contentKey]);
-}
-
-/**
  * Shared scroll plumbing for Reading and Editing views:
  * restores the saved position, reports progress + the heading being read,
  * and answers "jump to heading N" requests from the outline.
@@ -175,8 +150,10 @@ export function useViewSync(
     collect();
     measure();
     scroller.addEventListener('scroll', onScroll, { passive: true });
-    const mo = new MutationObserver(() => {
-      collect();
+    const mo = new MutationObserver(records => {
+      // Syntax colouring and inline edits change descendants but cannot add a heading.
+      const affectsOutline = (node: Node) => node instanceof Element && (node.matches(HEADINGS) || node.querySelector(HEADINGS));
+      if (records.some(record => Array.from(record.addedNodes).some(affectsOutline) || Array.from(record.removedNodes).some(affectsOutline))) collect();
       onScroll();
     });
     if (contentRef.current) mo.observe(contentRef.current, { childList: true, subtree: true });

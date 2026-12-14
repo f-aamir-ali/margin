@@ -47,11 +47,10 @@ describe('fromEditor', () => {
     expect(fromEditor('a \\[not a link] b')).toBe('a \\[not a link] b');
   });
 
-  it('drops empty-paragraph placeholders', () => {
-    expect(fromEditor('a\n\n<br />\n\nb\n')).toBe('a\n\nb\n');
-    expect(fromEditor('a\n\n<br />\n\n<br />\n\nb\n')).toBe('a\n\nb\n');
-    expect(fromEditor('<br />\n\na\n')).toBe('a\n');
-    expect(fromEditor('a\n\n<br />\n')).toBe('a\n');
+  it('keeps intentional empty paragraphs, including repeated and trailing ones', () => {
+    for (const md of ['a\n\n<br />\n\nb\n', 'a\n\n<br />\n\n<br />\n\nb\n', '<br />\n\na\n', 'a\n\n<br />\n']) {
+      expect(fromEditor(md)).toBe(md);
+    }
   });
 
   it('keeps <br /> inside text and code', () => {

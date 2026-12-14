@@ -64,8 +64,8 @@ const TOC = /^\\\[(\\\[)?toc\\?\](\\\])?[ \t]*$/i;
 /**
  * Tidies the editor's markdown on its way to the file. Works line by line and never touches
  * the inside of a fenced code block, where every character is the user's own text.
- *  - The editor writes an empty paragraph (an extra Enter) as a lone `<br />` block. Markdown has
- *    no empty paragraphs, so those would just litter the file: leave them out.
+ *  - A standalone <br /> represents an intentional empty paragraph. Keep it so a second
+ *    Enter survives Read, Source, save and reopen.
  *  - The serialiser escapes square brackets it does not understand. Undo that for the two
  *    bracket constructs that must stay literal to keep working: `[!NOTE]` callouts and `[toc]`.
  */
@@ -84,10 +84,6 @@ export function fromEditor(md: string): string {
     }
     if (fence) {
       out.push(line);
-      continue;
-    }
-    if (line === '<br />' && (out.length === 0 || out[out.length - 1] === '') && (lines[i + 1] === undefined || lines[i + 1] === '')) {
-      if (lines[i + 1] === '') i++; // also swallow the blank line that followed it
       continue;
     }
     line = line

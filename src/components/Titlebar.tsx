@@ -50,7 +50,7 @@ const TEAR_OFF = 40;
 /** The slide every tab uses to settle into its slot. */
 const SETTLE = 'transform 200ms cubic-bezier(0.22, 1, 0.36, 1)';
 /** Breathing room kept between the active tab and the edge of the strip when it is scrolled into view. */
-const EDGE_GAP = 32;
+const EDGE_GAP = 1;
 
 interface Tear {
   /** The window that follows the pointer: a new one, or this one when it only has this tab. */
@@ -107,10 +107,24 @@ export function Titlebar() {
   // Tabs present at first paint don't play the "new tab" animation.
   const known = useRef<Set<string> | null>(null);
   if (!known.current) known.current = new Set(docs.map((d) => d.id));
-  // While the pointer stays on the tab strip after closing a tab, tabs keep their width (as in
-  // Chrome), so the next tab's close button slides under the cursor. `pad` stands in for the
-  // closed tabs, so a scrolled strip keeps its length and doesn't jump sideways.
-  const [frozen, setFrozen] = useState<{ width: number; pad: number } | null>(null);
+  // Freeze widths only after a real close, and only while the next X can
+  // slide into the same slot. A cancelled prompt must never reserve space.
+  const [hold, setHold] = useState<{ width: number; count: number; pad: number } | null>(null);
+  const frozen = hold?.count === docs.length ? hold : null;
+  useLayoutEffect(() => {
+    if (hold && !frozen) setHold(null);
+  }, [hold, frozen]);
+  useEffect(() => {
+    const release = () => setHold(null);
+    window.addEventListener('resize', release);
+    window.addEventListener('blur', release);
+    window.addEventListener('keydown', release);
+    return () => {
+      window.removeEventListener('resize', release);
+      window.removeEventListener('blur', release);
+      window.removeEventListener('keydown', release);
+    };
+  }, []);
 
   // Windows 11: resting on Maximise shows the Snap Layouts flyout, as in every native app.
   useEffect(() => (maximizeRef.current ? attachSnapLayout(maximizeRef.current) : undefined), []);
@@ -127,19 +141,31 @@ export function Titlebar() {
   useLayoutEffect(() => {
     const strip = tabsRef.current;
     if (!strip) return;
-    const sync = () =>
-      setOverflow((o) => {
-        const next = { left: strip.scrollLeft > 1, right: strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 1 };
-        return o.left === next.left && o.right === next.right ? o : next;
-      });
-    sync();
-    strip.addEventListener('scroll', sync, { passive: true });
-    const resize = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(sync);
-    resize?.observe(strip);
-    const children = typeof MutationObserver === 'undefined' ? undefined : new MutationObserver(sync);
+    const wrap = strip.parentElement!;
+    const syncEdges = () => {
+      const next = { left: strip.scrollLeft > 1, right: strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 1 };
+      setOverflow(o => o.left === next.left && o.right === next.right ? o : next);
+    };
+    const syncLayout = () => {
+      // Measure without the arrows to avoid a feedback loop at the overflow threshold.
+      const tabs = strip.querySelectorAll<HTMLElement>('[role="tab"]');
+      const style = getComputedStyle(strip);
+      const width = parseFloat(style.getPropertyValue('--tab-frozen')) || parseFloat(style.getPropertyValue('--tab-min'));
+      const pad = strip.querySelector<HTMLElement>('.tabs-hold')?.offsetWidth ?? 0;
+      const need = tabs.length * (width + 2) + pad;
+      wrap.toggleAttribute('data-scrollable', need > wrap.clientWidth + 1);
+      const active = strip.querySelector<HTMLElement>('[aria-selected="true"]');
+      if (active && !strip.hasAttribute('data-frozen') && !drag.current) scrollTabIntoView(active, 'auto');
+      syncEdges();
+    };
+    syncLayout();
+    strip.addEventListener('scroll', syncEdges, { passive: true });
+    const resize = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(syncLayout);
+    resize?.observe(wrap);
+    const children = typeof MutationObserver === 'undefined' ? undefined : new MutationObserver(syncLayout);
     children?.observe(strip, { childList: true });
     return () => {
-      strip.removeEventListener('scroll', sync);
+      strip.removeEventListener('scroll', syncEdges);
       resize?.disconnect();
       children?.disconnect();
     };
@@ -161,19 +187,16 @@ export function Titlebar() {
   };
 
   // Keep the active tab in view, and keep keyboard focus on the strip following the active tab.
-  const lastCount = useRef(docs.length);
-  useEffect(() => {
-    const added = docs.length > lastCount.current;
-    lastCount.current = docs.length;
+  useLayoutEffect(() => {
     const el = activeId ? tabEl(activeId) : undefined;
     if (!el) return;
     const focused = document.activeElement;
     if (focused instanceof HTMLElement && focused !== el && focused.closest('.tabs [role="tab"]')) el.focus({ preventScroll: true });
     // Not right after a close with the mouse: that would move the close button under the pointer.
-    if (frozen !== null && !added) return;
-    scrollTabIntoView(el, 'smooth');
+    if (frozen || drag.current?.started) return;
+    scrollTabIntoView(el, 'auto');
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeId, docs.length]);
+  }, [activeId, docs.length, frozen]);
 
   // After a drop has reordered the tabs, every tab is already at its new slot except the dropped
   // one, which slides from where the pointer let go of it. This runs before the browser paints.
@@ -492,7 +515,7 @@ export function Titlebar() {
           onPointerUp={(e) => endDrag(e, false)}
           onPointerCancel={(e) => endDrag(e, true)}
           onLostPointerCapture={(e) => endDrag(e, false)}
-          onPointerLeave={() => setFrozen(null)}
+          onPointerLeave={() => setHold(null)}
           onWheel={onWheel}
         >
           {docs.map((d) => (
@@ -502,12 +525,17 @@ export function Titlebar() {
               active={d.id === activeId}
               fresh={!known.current?.has(d.id)}
               onKey={onTabKey}
-              onCloseClick={(w) => setFrozen((f) => ({ width: f?.width ?? w, pad: (f?.pad ?? 0) + w + 2 }))}
+              onCloseClick={(width) => {
+                const count = useApp.getState().docs.length;
+                if (count !== docs.length - 1) return;
+                if (!count || d.id === docs[docs.length - 1].id) return setHold(null);
+                setHold({ width, count, pad: (frozen?.pad ?? 0) + width + 2 });
+              }}
             />
           ))}
           {frozen && <div className="tabs-hold" style={{ flex: `0 0 ${frozen.pad}px`, width: frozen.pad }} aria-hidden />}
         </div>
-        {/* Overlaid on the strip's edges, and only shown while tabs are hidden past that edge. */}
+        {/* Dedicated gutters keep both arrows clear of tab titles and close buttons. */}
         <button type="button" className="tabs-nav tabs-nav-left" aria-label="Scroll tabs left" tabIndex={-1} onClick={() => scrollStrip(-1)}>
           <ChevronLeft size={14} />
         </button>
@@ -615,8 +643,9 @@ function Tab({
         onClick={(e) => {
           e.stopPropagation();
           // A real mouse click (not the keyboard): hold the tab widths still while the pointer stays.
-          if (e.detail > 0) onCloseClick((e.currentTarget.parentElement as HTMLElement).getBoundingClientRect().width);
+          const width = (e.currentTarget.parentElement as HTMLElement).getBoundingClientRect().width;
           requestClose(doc.id);
+          if (e.detail > 0) onCloseClick(width);
         }}
       >
         <span className="tab-dot" />

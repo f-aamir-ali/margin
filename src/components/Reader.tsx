@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useReducer, useRef } from 'react';
+import { clampToColumn, followPointer, onScrollbar } from '../lib/blankSelection';
 import { enhance, type EnhanceOptions } from '../lib/enhance';
-import { renderMarkdown, slugify, type RenderResult } from '../lib/markdown';
+import { decorateNearby, renderMarkdown, slugify, type RenderResult } from '../lib/markdown';
 import { assetUrl, dirName, isMarkdownPath, isTauri, localReferencePath, openExternal, openLinkedFile, safeDecode } from '../lib/platform';
 import { activeTheme, isDarkTheme, useSettings } from '../lib/settings';
 import { pathKey, samePath, useApp, type Doc } from '../lib/store';
 import { toast } from '../lib/toast';
 import { useUi } from '../lib/ui';
-import { flash, scrollToElement, useLongPage, useViewSync } from '../lib/viewSync';
+import { flash, scrollToElement, useViewSync } from '../lib/viewSync';
 
 const LINK_HINT = 'Ctrl+click to open in Margin';
 /** A remote address at the start of a value, or after a space, comma, quote or bracket (src, srcset, url()). */
@@ -161,7 +162,7 @@ export function blockRemoteImages(root: ParentNode): number {
     img.replaceWith(placeholder);
     replaced++;
   }
-  for (const el of Array.from(root.querySelectorAll('*'))) {
+  for (const el of Array.from(root.querySelectorAll('[src], [srcset], [poster], [style]'))) {
     for (const name of ['src', 'srcset', 'poster']) {
       if (isRemote(el.getAttribute(name))) el.removeAttribute(name);
     }
@@ -189,12 +190,13 @@ export function Reader({ doc }: { doc: Doc }) {
 
   const rendered = useMemo<Rendered>(() => {
     // Switching back to a tab reuses its page instead of parsing the whole note again.
-    const key = [docDir, s.breaks, s.linkify, s.typographer, s.emoji, s.math, s.rawHtml, s.codeLineNumbers, isTauri].join("|");
+    const key = [docDir, s.preserveLineBreaks, s.linkify, s.typographer, s.emoji, s.math, s.rawHtml, s.codeLineNumbers, isTauri].join("|");
     const hit = renderCache.get(doc.id);
     if (hit && hit.key === key && hit.value.source === doc.content) return hit.value;
     const started = performance.now();
     const out = renderMarkdown(doc.content, {
-      breaks: s.breaks,
+      deferBlocks: doc.content.length >= 100_000,
+      breaks: s.preserveLineBreaks,
       linkify: s.linkify,
       typographer: s.typographer,
       emoji: s.emoji,
@@ -213,7 +215,7 @@ export function Reader({ doc }: { doc: Doc }) {
     // A handful of recent tabs is enough; the oldest is dropped first.
     if (renderCache.size > 6) renderCache.delete(renderCache.keys().next().value as string);
     return value;
-  }, [doc.id, doc.content, docDir, s.breaks, s.linkify, s.typographer, s.emoji, s.math, s.rawHtml, s.codeLineNumbers]);
+  }, [doc.id, doc.content, docDir, s.preserveLineBreaks, s.linkify, s.typographer, s.emoji, s.math, s.rawHtml, s.codeLineNumbers]);
 
   const remoteInHtml = useMemo(() => REMOTE_IN_HTML.test(rendered.html), [rendered.html]);
 
@@ -273,7 +275,11 @@ export function Reader({ doc }: { doc: Doc }) {
     [],
   );
 
-  useLongPage(scrollerRef, rendered);
+  useEffect(() => {
+    const root = contentRef.current;
+    if (root && rendered.source.length >= 100_000) return decorateNearby(root);
+  }, [rendered, s.diagrams, blocking]);
+
   useViewSync(doc, scrollerRef, contentRef, rendered);
 
   // A Ctrl+click that opened this note with a #fragment: scroll to that heading once it is on screen. The scroll waits a
@@ -293,6 +299,41 @@ export function Reader({ doc }: { doc: Doc }) {
     }, 0);
     return () => window.clearTimeout(timer);
   }, [doc.id, rendered]);
+
+  // A backwards drag can start outside the article, just as it can in both editors.
+  useEffect(() => {
+    const pane = scrollerRef.current;
+    const article = contentRef.current;
+    if (!pane || !article) return;
+    let stop = () => {};
+    const down = (event: MouseEvent) => {
+      if (event.target !== pane || event.button !== 0 || event.shiftKey || onScrollbar(event, pane)) return;
+      const selection = document.getSelection();
+      if (!selection || !article.firstChild) return;
+      const point = (x: number, y: number) => {
+        const box = article.getBoundingClientRect();
+        if (y < box.top) return { node: article as Node, offset: 0 };
+        if (y < box.bottom) {
+          const hit = document.caretRangeFromPoint(clampToColumn(x, box), y);
+          if (hit && article.contains(hit.startContainer)) return { node: hit.startContainer, offset: hit.startOffset };
+        }
+        return { node: article as Node, offset: article.childNodes.length };
+      };
+      event.preventDefault();
+      stop();
+      const anchor = point(event.clientX, event.clientY);
+      selection.collapse(anchor.node, anchor.offset);
+      stop = followPointer(pane, (x, y) => {
+        const head = point(x, y);
+        selection.setBaseAndExtent(anchor.node, anchor.offset, head.node, head.offset);
+      });
+    };
+    pane.addEventListener('mousedown', down);
+    return () => {
+      stop();
+      pane.removeEventListener('mousedown', down);
+    };
+  }, [rendered]);
 
   // One delegated listener for links, task boxes and images.
   useEffect(() => {

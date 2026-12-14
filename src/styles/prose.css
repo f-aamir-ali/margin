@@ -708,6 +708,11 @@
 .source .cm-editor {
   font-size: calc(var(--fs) * 0.88) !important;
 }
+/* No highlighted number for the caret's line: the caret already shows where you are. Two classes beat the theme's own
+   rule whatever order the styles load in. */
+.doc-scroller .source .cm-activeLineGutter {
+  color: var(--text-4);
+}
 
 /* ---------- print ---------- */
 @media print {

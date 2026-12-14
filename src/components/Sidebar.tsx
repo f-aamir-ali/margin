@@ -2,7 +2,6 @@ import { AnimatePresence, motion } from 'motion/react';
 import { ChevronRight, Clock, FileText, Folder, FolderOpen, ListTree, RefreshCw, X } from 'lucide-react';
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { runCommand } from '../lib/commands';
-import { extractHeadings } from '../lib/markdown';
 import { baseName, dirName, isProseName, isTextPath, isTauri, listDir, type DirEntry } from '../lib/platform';
 import { useSettings } from '../lib/settings';
 import { activeDoc, useApp, type SidebarTab } from '../lib/store';
@@ -85,19 +84,27 @@ function Outline() {
   const settings = useSettings((st) => st.settings);
   // Plain text has no headings, even if a line starts with "#".
   const content = useDeferredValue(doc?.kind === 'markdown' ? doc.content : '');
-  // The same parse options as Reader, so these headings are answered from the cache Reader fills.
+  // A plain note needs no Markdown runtime. Let Reader populate the heading cache first.
+  const [parser, setParser] = useState<typeof import('../lib/markdown')>();
+  const needsParser = !!content && !parser;
+  useEffect(() => {
+    if (!needsParser) return;
+    let alive = true;
+    void import('../lib/markdown').then(m => { if (alive) setParser(m); });
+    return () => { alive = false; };
+  }, [needsParser]);
   const headings = useMemo(
     () =>
-      extractHeadings(content, {
-        breaks: settings.breaks,
+      parser && content ? parser.extractHeadings(content, {
+        breaks: settings.preserveLineBreaks,
         linkify: settings.linkify,
         typographer: settings.typographer,
         emoji: settings.emoji,
         math: settings.math,
         html: settings.rawHtml,
         localFiles: isTauri,
-      }),
-    [content, settings.breaks, settings.linkify, settings.typographer, settings.emoji, settings.math, settings.rawHtml],
+      }) : [],
+    [parser, content, settings.preserveLineBreaks, settings.linkify, settings.typographer, settings.emoji, settings.math, settings.rawHtml],
   );
   const active = useView((s) => s.activeHeading);
   const listRef = useRef<HTMLDivElement>(null);
@@ -115,6 +122,7 @@ function Outline() {
       <Empty icon={<ListTree size={20} />} title="Plain text" hint="No outline here. Format as markdown to get headings." />
     );
   }
+  if (needsParser) return null;
   if (!headings.length) {
     return <Empty icon={<ListTree size={20} />} title="No headings yet" hint="Headings you add with # appear here." />;
   }

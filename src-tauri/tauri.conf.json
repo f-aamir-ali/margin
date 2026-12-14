@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Margin",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "identifier": "com.faamirali.margin",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -38,7 +38,16 @@
       ]
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDI0NUM1ODE4NkQ5OTVENEMKUldSTVhabHRHRmhjSkVCd0dlTmg5dDdqMVRyVDNxZnB0aUl3M2FRYmVkb0ttUURJNC92TG0vZFoK",
+      "requireSignedVersion": true,
+      "endpoints": ["https://github.com/f-aamir-ali/margin/releases/latest/download/latest.json"],
+      "windows": { "installMode": "quiet" }
+    }
+  },
   "bundle": {
+    "createUpdaterArtifacts": true,
     "active": true,
     "targets": "nsis",
     "publisher": "F. Aamir Ali",

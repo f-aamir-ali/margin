@@ -14,24 +14,28 @@ import './styles/crepe.css';
 
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import App, { preloadEditor } from './App';
+import App from './App';
+import { prepareView } from './lib/views';
 import { adoptedIds, appWindow, initAssetUrls, launchFiles, storeGet, storeSet } from './lib/platform';
 import { applySettings, useSettings } from './lib/settings';
-import { openTour, startDraftSync, useApp } from './lib/store';
+import { activeDoc, openTour, startDraftSync, useApp, viewMode } from './lib/store';
 import { toast } from './lib/toast';
 
 async function boot() {
   try {
-    await Promise.all([useSettings.getState().load(), initAssetUrls()]);
+    const launchRequest = launchFiles().catch(() => [] as string[]);
+    const tourSeen = storeGet<boolean>('seen-tour').catch(() => true);
+    const assets = initAssetUrls();
+    await useSettings.getState().load();
     const { settings, systemDark } = useSettings.getState();
     applySettings(settings, systemDark);
 
     // Files passed on the command line (double-clicked in Explorer) win over the restored session's focus.
-    const [launch] = await Promise.all([launchFiles().catch(() => [] as string[]), useApp.getState().init()]);
+    const [launch, seen] = await Promise.all([launchRequest, tourSeen, useApp.getState().init(), assets]);
     if (launch.length) await useApp.getState().openPaths(launch);
 
     // Very first launch with nothing to show: open the tour once.
-    if (!(await storeGet<boolean>('seen-tour'))) {
+    if (!seen) {
       void storeSet('seen-tour', true);
       if (!useApp.getState().docs.length) await openTour();
     }
@@ -44,6 +48,9 @@ async function boot() {
   }
   // Like Notepad: starting Margin (Win+R "note") with nothing open gives a page to type on.
   if (!useApp.getState().docs.length) useApp.getState().newDoc();
+
+  const doc = activeDoc(useApp.getState());
+  if (doc) await prepareView(viewMode(doc)).catch(() => undefined);
 
   ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
     <React.StrictMode>
@@ -58,11 +65,16 @@ async function boot() {
     void (adoptedIds().length ? appWindow.reveal() : appWindow.show());
   }));
 
-  // The other reading fonts and the editor are only needed later: load them when the app is idle.
+  // Warm the user's New Tab view, without paying for a rich editor in a plain text session.
   const idle = (fn: () => void) =>
     'requestIdleCallback' in window ? window.requestIdleCallback(fn, { timeout: 1500 }) : setTimeout(fn, 400);
   idle(() => {
-    void preloadEditor().catch(() => undefined);
+    void prepareView(useSettings.getState().settings.newNoteKind === 'text' ? 'source' : 'edit').catch(() => undefined);
+    // A text-first session can open Markdown next. Keep parsing the reader
+    // off the first frame and out of the first Open action.
+    if (doc && viewMode(doc) === 'source') {
+      idle(() => { void prepareView('read').catch(() => undefined); });
+    }
     void import('./fonts-extra');
   });
 }

@@ -25,6 +25,7 @@ export interface RenderOptions {
   emoji?: boolean; // :smile:                      default true
   math?: boolean; // $..$ and $$..$$               default true
   html?: boolean; // allow raw HTML (always sanitised) default true
+  deferBlocks?: boolean; // Reader only: decorate long documents near the viewport
   lineNumbers?: boolean; // code line numbers      default false
   localFiles?: boolean; // desktop reader can handle explicit local paths
   /** Rewrites image and link URLs. Called for every URL except in-page `#fragments`. */
@@ -43,6 +44,7 @@ interface MarkdownEnv {
   headings: Heading[];
   mermaidSources: string[];
   resolveUrl?: RenderOptions["resolveUrl"];
+  deferBlocks: boolean;
   lineNumbers: boolean;
 }
 
@@ -190,6 +192,7 @@ function createEnv(opts: RenderOptions = {}): MarkdownEnv {
     headings: [],
     mermaidSources: [],
     resolveUrl: opts.resolveUrl,
+    deferBlocks: !!opts.deferBlocks,
     lineNumbers: opts.lineNumbers ?? DEFAULTS.lineNumbers,
   };
 }
@@ -580,7 +583,8 @@ function installRenderers(md: Md, config: ParserConfig): void {
     if (lang === "math" && config.math) {
       return `<div class="katex-block"${line}>${renderMath(source, true)}</div>\n`;
     }
-    return renderCodeBlock(source, lang, line, (env as MarkdownEnv).lineNumbers);
+    const options = env as MarkdownEnv;
+    return renderCodeBlock(source, lang, line, options.lineNumbers, options.deferBlocks);
   };
 
   rules.code_block = (tokens, idx, _options, env) =>
@@ -643,8 +647,11 @@ function installRenderers(md: Md, config: ParserConfig): void {
     };
 
     // Block `$$…$$` and inline `$$…$$` both arrive as math_block tokens; only the first has a source line.
-    rules.math_block = (tokens, idx) => {
+    rules.math_block = (tokens, idx, _options, env) => {
       const token = tokens[idx];
+      if (token.level === 0 && token.map && (env as MarkdownEnv).deferBlocks) {
+        return `<div class="katex-block" data-math-pending=""${lineAttr(token)}>${escapeHtml(token.content.trim())}</div>\n`;
+      }
       const html = renderMath(token.content.trim(), true);
       if (token.level === 0 && token.map) {
         return `<div class="katex-block"${lineAttr(token)}>${html}</div>\n`;
@@ -680,14 +687,16 @@ function renderMath(latex: string, displayMode: boolean): string {
   }
 }
 
-function renderCodeBlock(source: string, lang: string, line: string, lineNumbers: boolean): string {
+function renderCodeBlock(source: string, lang: string, line: string, lineNumbers: boolean, defer = false): string {
+  // Leave the text searchable and copyable from the first frame.
+  const pending = defer && lang && !lineNumbers;
   const label = lang || "text";
-  const highlighted = lang ? highlight(source, lang) : null;
+  const highlighted = lang && !pending ? highlight(source, lang) : null;
   let body = highlighted ?? escapeHtml(source);
   if (lineNumbers) body = numberLines(body);
   const codeClass = lang ? `hljs language-${escapeHtml(lang)}` : "hljs";
   return (
-    `<div class="code-block" data-lang="${escapeHtml(label)}"${line}>` +
+    `<div class="code-block"${pending ? ' data-highlight-pending=""' : ""} data-lang="${escapeHtml(label)}"${line}>` +
     `<div class="code-head"><span class="code-lang">${escapeHtml(label)}</span>` +
     `<button class="code-copy" type="button" aria-label="Copy code">Copy</button></div>` +
     `<pre><code class="${codeClass}">${body}</code></pre></div>\n`
@@ -794,4 +803,32 @@ function getSanitizer(): ReturnType<typeof DOMPurify> {
     });
   }
   return sanitizer;
+}
+
+/** Build syntax and math spans near the viewport of a long article. */
+export function decorateNearby(root: HTMLElement): () => void {
+  const blocks = root.querySelectorAll<HTMLElement>('.code-block[data-highlight-pending], .katex-block[data-math-pending]');
+  if (!blocks.length) return () => {};
+  function decorate(block: HTMLElement) {
+    const math = block.hasAttribute('data-math-pending');
+    const target = math ? block : block.querySelector('pre code');
+    if (!target) return;
+    const text = target.textContent ?? '';
+    const html = math ? renderMath(text, true) : highlight(text, block.dataset.lang ?? '');
+    if (html) target.innerHTML = getSanitizer().sanitize(html, SANITIZE_CONFIG);
+    block.removeAttribute(math ? 'data-math-pending' : 'data-highlight-pending');
+  }
+  if (typeof IntersectionObserver === 'undefined') {
+    blocks.forEach(decorate);
+    return () => {};
+  }
+  const observer = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting || !root.contains(entry.target)) continue;
+      observer.unobserve(entry.target);
+      decorate(entry.target as HTMLElement);
+    }
+  }, { root: root.parentElement, rootMargin: '1000px 0px' });
+  blocks.forEach(block => observer.observe(block));
+  return () => observer.disconnect();
 }

@@ -118,7 +118,7 @@ export function Palette() {
     () =>
       headingMode && content !== undefined
         ? extractHeadings(content, {
-            breaks: settings.breaks,
+            breaks: settings.preserveLineBreaks,
             linkify: settings.linkify,
             typographer: settings.typographer,
             emoji: settings.emoji,
@@ -127,7 +127,7 @@ export function Palette() {
             localFiles: isTauri,
           })
         : [],
-    [headingMode, content, settings.breaks, settings.linkify, settings.typographer, settings.emoji, settings.math, settings.rawHtml],
+    [headingMode, content, settings.preserveLineBreaks, settings.linkify, settings.typographer, settings.emoji, settings.math, settings.rawHtml],
   );
 
   const rows = useMemo<Row[]>(() => {

@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { enhance } from "./enhance";
 import { highlight, hljs, listLanguages } from "./hljs";
-import { extractHeadings, renderMarkdown, slugify, type RenderOptions } from "./markdown";
+import { decorateNearby, extractHeadings, renderMarkdown, slugify, type RenderOptions } from "./markdown";
 
 const html = (src: string, opts?: RenderOptions): string => renderMarkdown(src, opts).html;
 
@@ -618,4 +618,17 @@ describe("enhance", () => {
     expect(writeText).not.toHaveBeenCalled();
     root.remove();
   });
+});
+
+it("retains code and sanitizes late math and highlighting in long articles", () => {
+  const src = '~~~js\nconst x = "<script>";\n~~~\n\n$$\nx^2\n$$';
+  const article = document.createElement('article');
+  article.innerHTML = html(src, { deferBlocks: true });
+  expect(article.querySelector('pre code')?.textContent).toBe('const x = "<script>";');
+  expect(article.querySelector('[data-highlight-pending]')).not.toBeNull();
+  const dispose = decorateNearby(article);
+  expect(article.querySelector('pre code span')).not.toBeNull();
+  expect(article.querySelector('.katex')).not.toBeNull();
+  expect(article.querySelector('script')).toBeNull();
+  dispose();
 });

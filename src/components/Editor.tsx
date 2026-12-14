@@ -3,12 +3,14 @@ import { Crepe } from '@milkdown/crepe';
 import { editorViewCtx, remarkStringifyOptionsCtx, serializerCtx } from '@milkdown/kit/core';
 import { Fragment, Slice, type Node as ProseNode } from '@milkdown/kit/prose/model';
 import { Plugin, PluginKey, Selection, TextSelection } from '@milkdown/kit/prose/state';
+import { hardbreakSchema } from '@milkdown/kit/preset/commonmark';
 import { trailingConfig } from '@milkdown/kit/plugin/trailing';
 import { closeHistory } from '@milkdown/kit/prose/history';
 import { Decoration, DecorationSet, type EditorView } from '@milkdown/kit/prose/view';
 import { $prose } from '@milkdown/kit/utils';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { attachSmoothCaret, selectionCaretRect } from '../lib/caret';
+import { clampToColumn, followPointer, onScrollbar } from '../lib/blankSelection';
 import { cmHighlight, cmTheme } from '../lib/cmTheme';
 import { configureMarkSerialisers, extraMarks } from '../lib/editorMarks';
 import { fromEditor, splitFrontMatter, toEditor } from '../lib/editorText';
@@ -27,7 +29,7 @@ import { activeTheme, isDarkTheme, useSettings } from '../lib/settings';
 import { liveEditors, useApp, type Doc } from '../lib/store';
 import { toast } from '../lib/toast';
 import { focusIsElsewhere } from '../lib/ui';
-import { useLongPage, useViewSync } from '../lib/viewSync';
+import { useViewSync } from '../lib/viewSync';
 
 /** Dims every block except the one holding the caret (the "focus paragraph" setting). */
 const activeBlockKey = new PluginKey('mdv-active-block');
@@ -37,6 +39,7 @@ const activeBlock = $prose(
       key: activeBlockKey,
       props: {
         decorations(state) {
+          if (!useSettings.getState().settings.focusParagraph) return null;
           const { $from } = state.selection;
           if ($from.depth < 1) return null;
           const start = $from.before(1);
@@ -82,6 +85,17 @@ const caretScroll = $prose(
     new Plugin({
       key: new PluginKey('mdv-caret-scroll'),
       props: {
+        // Commit boundary navigation synchronously. Browser selectionchange can
+        // otherwise arrive after the next Enter when switching straight from Source.
+        handleKeyDown(view, event) {
+          if (!event.ctrlKey || event.altKey || event.isComposing || (event.key !== 'Home' && event.key !== 'End')) return false;
+          if ((event.target as Element)?.closest('.cm-editor')) return false;
+          const { doc, selection, tr } = view.state;
+          const end = event.key === 'End' ? Selection.atEnd(doc) : Selection.atStart(doc);
+          const next = event.shiftKey ? TextSelection.between(selection.$anchor, end.$head) : end;
+          view.dispatch(tr.setSelection(next).scrollIntoView());
+          return true;
+        },
         handleScrollToSelection(view) {
           const scroller = view.dom.closest<HTMLElement>('.doc-scroller');
           if (!scroller) return false;
@@ -238,6 +252,7 @@ export function Editor({ doc, active, onPreparing, onReady, onError }: {
         [Crepe.Feature.Latex]: s.math,
       },
       featureConfigs: {
+        [Crepe.Feature.BlockEdit]: { blockHandle: { getOffset: () => 6 } },
         [Crepe.Feature.Placeholder]: { text: 'Start writing, or type / for blocks', mode: 'doc' },
         // Our own gliding caret replaces the library's drawn one.
         [Crepe.Feature.Cursor]: { virtual: false, color: 'var(--accent)', width: 2 },
@@ -294,6 +309,14 @@ export function Editor({ doc, active, onPreparing, onReady, onError }: {
         incrementListMarker: true,
       }));
       configureMarkSerialisers(ctx);
+      // Milkdown uses a space for a soft break. Change only its DOM, so a single
+      // newline stays a single newline when the document is edited or saved.
+      if (s.preserveLineBreaks) {
+        ctx.update(hardbreakSchema.key, base => context => ({
+          ...base(context),
+          toDOM: node => ['br', { 'data-type': 'hardbreak', 'data-is-inline': String(node.attrs.isInline) }],
+        }));
+      }
       // An empty line is added after the last block only when you couldn't otherwise type after it
       // (code, tables, math, images). After a list or quote it was a phantom line the Down key reached.
       ctx.update(trailingConfig.key, (prev) => ({
@@ -327,8 +350,16 @@ export function Editor({ doc, active, onPreparing, onReady, onError }: {
           const serialize = ctx.get(serializerCtx);
           baselineMarkdown ??= serialize(untouched);
           const markdown = serialize(current);
-          // The original bytes survive undo and changes that only affect editor presentation.
-          return markdown === baselineMarkdown ? original : (frontMatter + fromEditor(markdown)).replace(/\n/g, eol);
+          if (markdown === baselineMarkdown) return original;
+          // A completely cleared note has one empty paragraph. The editor also
+          // inserts a caret landing spot after a final non-text block.
+          const last = current.lastChild;
+          const empty = last?.type.name === 'paragraph' && !last.content.size;
+          if (empty && current.childCount === 1) return frontMatter.replace(/\n/g, eol);
+          const trailing = empty && /code|table|math|image|hr|html|diagram/i.test(current.child(current.childCount - 2).type.name);
+          const body = trailing && !rest.trimEnd().endsWith('<br />')
+            ? markdown.replace(/\n\n<br \/>\n?$/, '\n') : markdown;
+          return (frontMatter + fromEditor(body)).replace(/\n/g, eol);
         });
       } catch (err) {
         // The edit stays marked unsent, so the next keystroke or flush tries again.
@@ -392,18 +423,18 @@ export function Editor({ doc, active, onPreparing, onReady, onError }: {
       editorRoot.remove();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [doc.id, doc.rev, s.slashMenu, s.selectionToolbar, s.math, s.spellcheck, s.diagrams, dark]);
+  }, [doc.id, doc.rev, s.slashMenu, s.selectionToolbar, s.math, s.spellcheck, s.diagrams, s.preserveLineBreaks, dark]);
 
-  useLongPage(scrollerRef, ready);
   useViewSync(doc, scrollerRef, hostRef, ready, active);
 
-  // Like Notepad: clicking the empty page below the text puts the caret at the very end;
-  // clicking in the side margin puts it on the nearest line.
+  // Like Notepad: a press on the empty page below the text puts the caret at the very end, and a press in the side
+  // margin puts it on the nearest line. Dragging from either one selects across lines, past the edge of the pane too.
   useEffect(() => {
     const scroller = scrollerRef.current;
     if (!active || !ready || !scroller) return;
+    let stopDrag = () => {};
     const onDown = (e: MouseEvent) => {
-      if (e.button !== 0 || e.shiftKey || e.detail > 1) return;
+      if (e.button !== 0 || e.shiftKey || e.detail > 1 || onScrollbar(e, scroller)) return;
       const host = hostRef.current;
       const pm = host?.querySelector<HTMLElement>('.ProseMirror');
       const crepe = crepeRef.current;
@@ -415,20 +446,34 @@ export function Editor({ doc, active, onPreparing, onReady, onError }: {
       if (!(below && (inMargin || pm.contains(target))) && !inMargin) return;
       e.preventDefault();
       e.stopPropagation();
+      stopDrag();
       crepe.editor.action((ctx) => {
         const view = ctx.get(editorViewCtx);
-        let selection: Selection = Selection.atEnd(view.state.doc);
-        if (!below) {
-          const box = pm.getBoundingClientRect();
-          const hit = view.posAtCoords({ left: Math.min(Math.max(e.clientX, box.left + 2), box.right - 2), top: e.clientY });
-          if (hit) selection = TextSelection.near(view.state.doc.resolve(hit.pos));
-        }
+        const column = pm.getBoundingClientRect();
+        // The caret a pointer at (x, y) gives: the end below the last line, else the nearest text position on its line.
+        const pick = (x: number, y: number): number => {
+          const { doc } = view.state;
+          if (!last || y > last.getBoundingClientRect().bottom) return TextSelection.near(doc.resolve(doc.content.size), -1).head;
+          const hit = view.posAtCoords({ left: clampToColumn(x, column), top: y });
+          return TextSelection.near(doc.resolve(hit ? hit.pos : 0)).head;
+        };
+        const anchor = pick(e.clientX, e.clientY);
         view.focus();
-        view.dispatch(view.state.tr.setSelection(selection).scrollIntoView());
+        view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, anchor)).scrollIntoView());
+        stopDrag = followPointer(scroller, (x, y) => {
+          const head = pick(x, y);
+          const sel = view.state.selection;
+          if (head !== sel.head || anchor !== sel.anchor) {
+            view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, anchor, head)));
+          }
+        });
       });
     };
     scroller.addEventListener('mousedown', onDown, true);
-    return () => scroller.removeEventListener('mousedown', onDown, true);
+    return () => {
+      stopDrag();
+      scroller.removeEventListener('mousedown', onDown, true);
+    };
   }, [active, ready]);
 
   useEffect(() => {
@@ -481,7 +526,7 @@ export function Editor({ doc, active, onPreparing, onReady, onError }: {
       className="doc-scroller"
       ref={scrollerRef}
       data-mode="edit"
-      data-typewriter={s.typewriter || undefined}
+      data-handles={s.slashMenu || undefined}
     >
       <div className="prose editor" ref={hostRef} data-ready={ready > 0 || undefined} />
     </div>

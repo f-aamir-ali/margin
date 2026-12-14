@@ -85,9 +85,19 @@ export const MARKDOWN_EXTENSIONS = ['md', 'markdown', 'mdown', 'mkd', 'mdx', 'md
 
 /** Mixed line endings are normalised to the majority on read, so the editors never see a mix. */
 export function normaliseEol(text: string): string {
-  const crlf = (text.match(/\r\n/g) ?? []).length;
-  const lf = (text.match(/(?<!\r)\n/g) ?? []).length;
-  const cr = (text.match(/\r(?!\n)/g) ?? []).length;
+  // LF files (including large logs) need no scanning beyond this native search.
+  // Count mixed endings without allocating one match per line.
+  if (!text.includes('\r') || !text.includes('\n')) return text;
+  let crlf = 0, lf = 0, cr = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) === 10) lf++;
+    else if (text.charCodeAt(i) === 13) {
+      if (text.charCodeAt(i + 1) === 10) {
+        crlf++;
+        i++;
+      } else cr++;
+    }
+  }
   const kinds = (crlf ? 1 : 0) + (lf ? 1 : 0) + (cr ? 1 : 0);
   if (kinds <= 1) return text;
   const eol = crlf >= lf && crlf >= cr ? '\r\n' : lf >= cr ? '\n' : '\r';
@@ -366,11 +376,39 @@ export async function launchFiles(): Promise<string[]> {
   return q ? [q] : [];
 }
 
-/** For each right-click, whether the native spelling menu is showing (`true`) or the page should draw its own. */
-export async function onContextMenuRoute(cb: (native: boolean) => void): Promise<Unlisten> {
+/** The desktop side's answer for one word. */
+export interface Spelling {
+  misspelled: boolean;
+  suggestions: string[];
+}
+
+/** How many replacements the menu lists. */
+export const MAX_SUGGESTIONS = 5;
+
+/** What the desktop side decided for one right-click. */
+export interface ContextRoute {
+  /** The native menu is showing, so the page draws nothing. */
+  native: boolean;
+  /** WebView2 flags the word under the pointer as misspelled. */
+  spelling: boolean;
+}
+
+/** Each right-click's route from the desktop side (`context-menu-route`). */
+export async function onContextRoute(cb: (route: ContextRoute) => void): Promise<Unlisten> {
   if (!isTauri) return () => undefined;
   const { listen } = await import('@tauri-apps/api/event');
-  return listen<{ native: boolean }>('context-menu-route', (e) => cb(e.payload.native));
+  return listen<ContextRoute>('context-menu-route', (e) => cb(e.payload));
+}
+
+/** Asks the desktop side about one word. null when it doesn't answer. */
+export async function spellCheck(word: string): Promise<Spelling | null> {
+  if (!isTauri) return null;
+  try {
+    const answer = await invoke<Spelling>('spell_suggest', { word });
+    return { misspelled: answer.misspelled, suggestions: answer.suggestions.slice(0, MAX_SUGGESTIONS) };
+  } catch {
+    return null;
+  }
 }
 
 /** Files dropped on the window (desktop gives real paths). */
@@ -627,6 +665,10 @@ export async function openExternal(url: string): Promise<void> {
 
 export async function openLinkedFile(path: string): Promise<void> {
   if (isTauri) await invoke<void>('open_linked_file', { path });
+}
+
+export async function checkUpdate(): Promise<string | null> {
+  return isTauri ? invoke<string | null>('check_update') : null;
 }
 
 export async function appInfo(): Promise<AppInfo> {

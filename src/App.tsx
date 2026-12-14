@@ -2,11 +2,8 @@ import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { Upload } from 'lucide-react';
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ContextMenu } from './components/ContextMenu';
-import { FindBar } from './components/FindBar';
-import { Palette } from './components/Palette';
-import { Reader } from './components/Reader';
+import { loadedEditor, preloadEditor, sourceView, readView, type RichEditor } from './lib/views';
 import { ScrollTop } from './components/ScrollTop';
-import { SettingsPanel } from './components/Settings';
 import { Sidebar } from './components/Sidebar';
 import { StatusBar } from './components/StatusBar';
 import { Titlebar } from './components/Titlebar';
@@ -14,27 +11,19 @@ import { Toasts } from './components/Toasts';
 import { Welcome } from './components/Welcome';
 import { Button, SPRING, TooltipLayer } from './components/ui/controls';
 import { handleShortcut, requestQuit, runCommand } from './lib/commands';
-import { appWindow, emitToAll, emitToWindow, onFileChanged, onFilesDropped, onOpenFiles, onWindowEvent, windowLabel } from './lib/platform';
+import { appWindow, checkUpdate, emitToAll, emitToWindow, onFileChanged, onFilesDropped, onOpenFiles, onWindowEvent, windowLabel } from './lib/platform';
 import { activeTheme, applySettings, isDarkTheme, useSettings, type ViewMode } from './lib/settings';
 import { activeDoc, adoption, canAutosave, displayName, flushAll, flushEditors, isDirty, useApp, viewMode, type Doc } from './lib/store';
 import { attachSounds, play } from './lib/sound';
-import { countWords } from './lib/stats';
+import { countWords, formLength } from './lib/stats';
 import { toast } from './lib/toast';
 import { useUi } from './lib/ui';
 import { useView } from './lib/viewSync';
 import { useFocusTrap } from './lib/focusTrap';
 
-// The editors are heavy and Reading mode is the default: load them only when first used.
-const Source = lazy(() => import('./components/Source').then((m) => ({ default: m.Source })));
-type RichEditor = typeof import('./components/Editor').Editor;
-let editorLoad: Promise<RichEditor> | undefined;
-
-export function preloadEditor(): Promise<RichEditor> {
-  return editorLoad ??= import('./components/Editor').then(({ Editor }) => Editor).catch((error) => {
-    editorLoad = undefined;
-    throw error;
-  });
-}
+const FindBar = lazy(() => import('./components/FindBar').then(m => ({ default: m.FindBar })));
+const Palette = lazy(() => import('./components/Palette').then(m => ({ default: m.Palette })));
+const SettingsPanel = lazy(() => import('./components/Settings').then(m => ({ default: m.SettingsPanel })));
 
 export default function App() {
   const doc = useApp(activeDoc);
@@ -70,6 +59,21 @@ export default function App() {
   useEffect(() => {
     void appWindow.setTitle(doc ? `${isDirty(doc) ? '• ' : ''}${displayName(doc)} - Margin` : 'Margin');
   }, [doc && displayName(doc), doc && isDirty(doc)]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Never wait on GitHub in the startup path. An offline check is silent.
+  useEffect(() => {
+    if (!settings.autoUpdate || windowLabel !== 'main' || import.meta.env.DEV) return;
+    let stopped = false;
+    let timer: number;
+    const check = async () => {
+      const version = await checkUpdate().catch(() => null);
+      if (stopped) return;
+      if (version) toast.info('Margin ' + version + ' is ready', 'It will install after you close all Margin windows.');
+      else timer = window.setTimeout(check, 6 * 60 * 60 * 1000);
+    };
+    timer = window.setTimeout(check, 12_000);
+    return () => { stopped = true; window.clearTimeout(timer); };
+  }, [settings.autoUpdate]);
 
   // Global keys.
   useEffect(() => {
@@ -172,12 +176,16 @@ export default function App() {
   // The selection word count shown in the status bar (reading and editing modes).
   useEffect(() => {
     const onSel = () => {
+      // CodeMirror's DOM contains only visible lines. Its state reports the full selection.
+      if (document.querySelector('.doc-stage[data-visible] .source .cm-focused')) return;
       const sel = document.getSelection();
-      const inDoc = sel?.anchorNode && document.querySelector('.doc-view')?.contains(sel.anchorNode);
+      const inDoc = sel?.anchorNode && document.querySelector('.doc-stage[data-visible]')?.contains(sel.anchorNode);
       const text = inDoc && sel && !sel.isCollapsed ? sel.toString() : '';
       const words = text ? countWords(text) : 0;
-      if (useView.getState().selectionWords !== words && !document.querySelector('.doc-view .cm-editor.cm-focused')) {
-        useView.getState().set({ selectionWords: words });
+      const chars = formLength(text);
+      const view = useView.getState();
+      if (view.selectionWords !== words || view.selectionChars !== chars) {
+        view.set({ selectionWords: words, selectionChars: chars });
       }
     };
     document.addEventListener('selectionchange', onSel);
@@ -202,7 +210,9 @@ export default function App() {
 
           <main className="doc-view tile">
             {settings.showProgress && doc && viewMode(doc) !== 'source' && <ProgressLine />}
-            <AnimatePresence>{find && doc && <FindBar key={`find-${doc.id}-${viewMode(doc)}`} doc={doc} />}</AnimatePresence>
+            <Suspense fallback={null}>
+              <AnimatePresence>{find && doc && <FindBar key={`find-${doc.id}-${viewMode(doc)}`} doc={doc} />}</AnimatePresence>
+            </Suspense>
             {doc ? <DocumentStage key={`${doc.id}-${doc.kind}`} doc={doc} /> : <div className="doc-stage"><Welcome /></div>}
             {doc && <ScrollTop docId={doc.id} />}
           </main>
@@ -211,14 +221,14 @@ export default function App() {
         <AnimatePresence initial={false}>
           {settings.showStatusBar && !chromeHidden && (
             <motion.div key="status" initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={SPRING} style={{ overflow: 'hidden', flex: 'none' }}>
-              <StatusBar doc={doc} />
+              <StatusBar key={doc?.id} doc={doc} />
             </motion.div>
           )}
         </AnimatePresence>
 
         <AnimatePresence>
-          {palette && <Palette key="palette" />}
-          {settingsOpen && <SettingsPanel key="settings" />}
+          {palette && <Suspense key="palette" fallback={null}><Palette /></Suspense>}
+          {settingsOpen && <Suspense key="settings" fallback={null}><SettingsPanel /></Suspense>}
           {lightbox && <Lightbox key="lightbox" />}
           {confirmClose && <ConfirmClose key="confirm" />}
           {dropHover && <DropOverlay key="drop" />}
@@ -270,9 +280,12 @@ async function transferOut({ target, clientX, nonce }: { target: string; clientX
 }
 
 function DocumentStage({ doc }: { doc: Doc }) {
+  const [Source] = useState(sourceView.component);
+  const [Reader] = useState(readView.component);
   const mode = viewMode(doc);
   const [lastMode, setLastMode] = useState<ViewMode | null>(mode === 'edit' ? null : mode);
-  const [prepared, setPrepared] = useState<{ revision: number; Editor: RichEditor }>();
+  const [prepared, setPrepared] = useState<{ revision: number; Editor: RichEditor } | undefined>(() =>
+    mode === 'edit' && loadedEditor ? { revision: doc.rev, Editor: loadedEditor } : undefined);
   const [ready, setReady] = useState<number>();
   const Editor = prepared?.revision === doc.rev ? prepared.Editor : undefined;
   const editing = mode === 'edit';
@@ -292,32 +305,25 @@ function DocumentStage({ doc }: { doc: Doc }) {
     }
   }, [doc.id, doc.rev, fallback]);
 
-  // Paint the outgoing view and the busy indicator before Milkdown starts parsing.
+  // Start loading immediately. The outgoing view remains visible while the editor parses.
   useEffect(() => {
     if (!waiting || Editor) return;
     let alive = true;
-    let timer: number | undefined;
-    const frame = requestAnimationFrame(() => {
-      timer = window.setTimeout(() => {
-        void preloadEditor().then((Editor) => {
-          if (alive) setPrepared({ revision: doc.rev, Editor });
-        }).catch(() => {
-          if (!alive) return;
-          toast.error("Couldn't load Edit");
-          onEditorError();
-        });
-      }, 0);
+    void preloadEditor().then((Editor) => {
+      if (alive) setPrepared({ revision: doc.rev, Editor });
+    }).catch(() => {
+      if (!alive) return;
+      toast.error("Couldn't load Edit");
+      onEditorError();
     });
-    return () => {
-      cancelAnimationFrame(frame);
-      clearTimeout(timer);
-      alive = false;
-    };
+    return () => { alive = false; };
   }, [doc.rev, Editor, onEditorError, waiting]);
 
   return (
     <>
-      {visible === 'read' && <div className="doc-stage" data-visible inert={waiting}><Reader doc={doc} /></div>}
+      {visible === 'read' && <div className="doc-stage" data-visible inert={waiting}>
+        <Suspense fallback={<div className="editor-loading" role="status">Opening document…</div>}><Reader doc={doc} /></Suspense>
+      </div>}
       {visible === 'source' && (
         <div className="doc-stage" data-visible inert={waiting}>
           <Suspense fallback={<div className="editor-loading" role="status">Opening Source…</div>}>

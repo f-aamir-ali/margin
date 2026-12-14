@@ -15,9 +15,10 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { moveTabToNewWindow, requestClose, requestCloseTabs, runCommand } from '../lib/commands';
-import { isTauri, onContextMenuRoute, openExternal, revealInExplorer } from '../lib/platform';
+import { isTauri, onContextRoute, openExternal, revealInExplorer, spellCheck, type Spelling } from '../lib/platform';
 import { useSettings } from '../lib/settings';
 import { activeDoc, useApp } from '../lib/store';
+import { matchCase, wordAt, type WordAt } from '../lib/spelling';
 import { toast } from '../lib/toast';
 import { Menu, type MenuItem } from './ui/controls';
 
@@ -25,6 +26,59 @@ interface Open {
   x: number;
   y: number;
   items: MenuItem[];
+}
+
+/** A right-click on a text field, waiting for the desktop side (and any spelling answer) before its menu opens. */
+interface Waiting {
+  id: number;
+  x: number;
+  y: number;
+  items: MenuItem[];
+  word: WordAt | null;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+/** The menu for these items at (x, y), moved in so it stays on screen. */
+function placed(x: number, y: number, items: MenuItem[]): Open {
+  const height = items.length * 32 + items.filter((i) => i.separatorBefore).length * 11 + 12;
+  return {
+    x: Math.max(8, Math.min(x, window.innerWidth - 252)),
+    y: Math.max(8, Math.min(y, window.innerHeight - height - 8)),
+    items,
+  };
+}
+
+/** Where a menu opens: the pointer, or for the keyboard (Shift+F10, the Menu key) the caret. */
+function anchorOf(e: MouseEvent): { x: number; y: number } {
+  if (e.clientX || e.clientY) return { x: e.clientX, y: e.clientY };
+  const selection = document.getSelection();
+  const rect = selection?.rangeCount ? selection.getRangeAt(0).getBoundingClientRect() : null;
+  if (rect && (rect.width || rect.height)) return { x: rect.left, y: rect.bottom };
+  const box = (e.target as HTMLElement).getBoundingClientRect();
+  return { x: box.left + 12, y: box.top + 12 };
+}
+
+/** The suggestions for a misspelled word, to go first in the menu. */
+function spellingItems(word: WordAt, spelling: Spelling): MenuItem[] {
+  if (!spelling.misspelled) return [];
+  if (!spelling.suggestions.length) {
+    return [{ id: 'spell-none', label: 'No spelling suggestions', disabled: true, run: () => undefined }];
+  }
+  return spelling.suggestions.map((suggestion, i) => {
+    const text = matchCase(word.word, suggestion);
+    return { id: `spell-${i}`, label: text, run: () => word.replace(text) };
+  });
+}
+
+/** The spelling items, a rule, then the editing items. */
+function withSpelling(items: MenuItem[], spelling: MenuItem[]): MenuItem[] {
+  if (!spelling.length) return items;
+  return [...spelling, ...items.map((item, i) => (i === 0 ? { ...item, separatorBefore: true } : item))];
+}
+
+/** The menu for a waiting right-click with these items, or none when there is nothing to show. */
+function openFor(waiting: Waiting, items: MenuItem[]): Open | null {
+  return items.length ? placed(waiting.x, waiting.y, items) : null;
 }
 
 const copyText = async (text: string, done = 'Copied') => {
@@ -41,13 +95,15 @@ export function ContextMenu() {
   const [open, setOpen] = useState<Open | null>(null);
 
   useEffect(() => {
-    // In a text field the desktop side decides: a right-click on a misspelled word gets the
-    // native menu with spelling suggestions (WebView2 can't hand those to a page), anything else
-    // gets this menu. The menu is built now and shown when the answer arrives.
-    let pending: { open: Open | null; timer: ReturnType<typeof setTimeout> } | null = null;
+    // In a text field the desktop side decides, through WebView2. A right-click on a misspelled word
+    // gets this menu with the spelling suggestions (WebView2 doesn't give suggestions to a page, so
+    // the desktop side asks Windows' spell checker). Only when there is no spell checker does the
+    // native menu show. The menu is built now and opened when the answer arrives.
+    let waiting: Waiting | null = null;
+    let seq = 0;
     const show = (open: Open | null) => {
-      if (pending) clearTimeout(pending.timer);
-      pending = null;
+      if (waiting) clearTimeout(waiting.timer);
+      waiting = null;
       setOpen(open);
     };
     const onContext = (e: MouseEvent) => {
@@ -58,33 +114,39 @@ export function ContextMenu() {
         if (under instanceof HTMLElement) target = under;
       }
       const items = build(target);
-      const height = items.length * 32 + items.filter((i) => i.separatorBefore).length * 11 + 12;
-      const open: Open | null = items.length
-        ? {
-            x: Math.max(8, Math.min(e.clientX, window.innerWidth - 252)),
-            y: Math.max(8, Math.min(e.clientY, window.innerHeight - height - 8)),
-            items,
-          }
-        : null;
-      const spelling = isTauri && !!target.closest('[contenteditable="true"], textarea, input') &&
+      const field = target.closest<HTMLElement>('[contenteditable="true"], textarea, input');
+      const spelling = isTauri && field?.spellcheck &&
         useSettings.getState().settings.spellcheck;
+      const at = anchorOf(e);
       if (!spelling) {
         e.preventDefault();
-        return show(open);
+        return show(items.length ? placed(at.x, at.y, items) : null);
       }
       setOpen(null);
-      if (pending) clearTimeout(pending.timer);
-      // If no answer comes (an older WebView2), show this menu anyway.
-      pending = { open, timer: setTimeout(() => show(pending?.open ?? null), 350) };
+      if (waiting) clearTimeout(waiting.timer);
+      const id = ++seq;
+      // Initializing the Windows dictionary can take longer than the WebView2
+      // event timeout. Even the fallback should ask for the clicked word.
+      const timer = setTimeout(() => {
+        if (waiting?.id === id) void showSuggestions(waiting, false);
+      }, 350);
+      waiting = { id, x: at.x, y: at.y, items, word: wordAt(target, e.clientX, e.clientY), timer };
+    };
+    const showSuggestions = async (mine: Waiting, flagged: boolean) => {
+      const answer = mine.word ? await spellCheck(mine.word.word) : null;
+      if (waiting !== mine) return;
+      const spelled = mine.word && (flagged || answer?.misspelled)
+        ? spellingItems(mine.word, answer ?? { misspelled: true, suggestions: [] })
+        : [];
+      show(openFor(mine, withSpelling(mine.items, spelled)));
     };
     let offRoute: (() => void) | undefined;
     let alive = true;
-    void onContextMenuRoute((native) => {
-      if (!pending) return;
-      if (native) {
-        clearTimeout(pending.timer);
-        pending = null;
-      } else show(pending.open);
+    void onContextRoute((route) => {
+      if (!waiting) return;
+      clearTimeout(waiting.timer);
+      if (route.native) waiting = null;
+      else void showSuggestions(waiting, route.spelling);
     }).then((off) => (alive ? (offRoute = off) : off()));
     const close = () => show(null);
     window.addEventListener('contextmenu', onContext);
@@ -94,7 +156,8 @@ export function ContextMenu() {
     return () => {
       alive = false;
       offRoute?.();
-      if (pending) clearTimeout(pending.timer);
+      if (waiting) clearTimeout(waiting.timer);
+      waiting = null;
       window.removeEventListener('contextmenu', onContext);
       window.removeEventListener('blur', close);
       window.removeEventListener('resize', close);

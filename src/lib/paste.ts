@@ -3,8 +3,7 @@
 
 /**
  * The non-blank lines of pasted text, one paragraph each. A blank line is not a paragraph of its own: the
- * paragraph break already leaves a gap between two lines, and Markdown has no empty paragraphs (the save drops
- * them, see fromEditor), so keeping one would make the editor disagree with the file.
+ * paragraph break already leaves a gap between two lines, so a single blank separator needs no extra paragraph.
  */
 export function plainTextLines(text: string): string[] {
   return text
